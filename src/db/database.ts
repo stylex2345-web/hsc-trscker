@@ -11,12 +11,20 @@ import {
   StudySession,
   StudyTask,
   Subject,
+  SyllabusVersion,
   UserProfile,
 } from '../types';
-import { buildSubjectsAndChaptersForCodes, getDefaultSubjectCodesForGroup } from '../data/syllabusData';
+import {
+  buildSubjectsAndChaptersForCodes,
+  createChapterFromSyllabusEntry,
+  getCatalogSubjectByCode,
+  getDefaultSubjectCodesForGroup,
+  selectChaptersForSyllabusVersion,
+} from '../data/syllabusData';
 
 export const DB_NAME = 'hsc-study-os-db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
+export const SYLLABUS_MIGRATION_VERSION = 2;
 export const MAX_IMPORT_BYTES = 15 * 1024 * 1024; // 15MB safety cap
 
 interface HscStudyDB extends DBSchema {
@@ -128,6 +136,7 @@ export function createDefaultProfile(): UserProfile {
     group: 'Science',
     selectedSubjectIds: getDefaultSubjectCodesForGroup('Science'),
     optionalSubjectId: 'BIO-1',
+    syllabusVersion: 'nctb-full',
     dailyGoalMinutes: 240,
     preferredSchedule: 'Evening',
     preferredStudySlot: '19:00',
@@ -164,6 +173,218 @@ export function createDefaultProfile(): UserProfile {
   };
 }
 
+export function chapterHasUserProgress(ch: Chapter): boolean {
+  if (ch.timeSpentMinutes > 0) return true;
+  if (ch.status !== 'Not Started') return true;
+  if (
+    ch.readingStatus !== 'Pending' ||
+    ch.lectureStatus !== 'Pending' ||
+    ch.notesStatus !== 'Pending' ||
+    ch.mcqStatus !== 'Pending' ||
+    ch.cqStatus !== 'Pending' ||
+    ch.testStatus !== 'Pending' ||
+    ch.revisionStatus !== 'Pending'
+  ) {
+    return true;
+  }
+  if (ch.tasks.some((t) => t.completed)) return true;
+  if (ch.topics.some((tp) => tp.completed || tp.subtopics?.some((st) => st.completed))) return true;
+  if (ch.notes.trim() || ch.formulas.trim() || ch.definitions.trim()) return true;
+  if (
+    ch.checklistNotes.length > 0 ||
+    ch.bookmarks.length > 0 ||
+    ch.resources.length > 0 ||
+    ch.testHistory.length > 0 ||
+    ch.revisionHistory.length > 0
+  ) {
+    return true;
+  }
+  if (typeof ch.manualCompletionOverride === 'number' || ch.manualStatusOverride || ch.isWeakManual) {
+    return true;
+  }
+  if (
+    typeof ch.latestTestScore === 'number' ||
+    typeof ch.mcqScore === 'number' ||
+    typeof ch.cqScore === 'number'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface SyllabusMigrationResult {
+  subjects: Subject[];
+  chapters: Chapter[];
+  migrated: boolean;
+  updatedSubjectsCount: number;
+  enrichedChaptersCount: number;
+  addedChaptersCount: number;
+}
+
+export function migrateSyllabusPreservingProgress(
+  existingSubjects: Subject[],
+  existingChapters: Chapter[],
+  options?: {
+    targetVersion?: SyllabusVersion;
+    subjectIdsFilter?: Set<string>;
+    pruneUntouchedNonTargetChapters?: boolean;
+  }
+): SyllabusMigrationResult {
+  let updatedSubjectsCount = 0;
+  let enrichedChaptersCount = 0;
+  let addedChaptersCount = 0;
+
+  const chaptersBySubject = new Map<string, Chapter[]>();
+  for (const ch of existingChapters) {
+    const arr = chaptersBySubject.get(ch.subjectId) ?? [];
+    arr.push(ch);
+    chaptersBySubject.set(ch.subjectId, arr);
+  }
+
+  const nextSubjects: Subject[] = [];
+  const nextChapters: Chapter[] = [];
+  const usedChapterIds = new Set(existingChapters.map((c) => c.id));
+
+  for (const subj of existingSubjects) {
+    const shouldProcess = !options?.subjectIdsFilter || options.subjectIdsFilter.has(subj.id);
+    const tpl = !subj.isCustom ? getCatalogSubjectByCode(subj.code) : undefined;
+    const subjChapters = chaptersBySubject.get(subj.id) ?? [];
+
+    if (!tpl || !shouldProcess) {
+      nextSubjects.push(subj);
+      nextChapters.push(...subjChapters);
+      continue;
+    }
+
+    const nextVersion: SyllabusVersion =
+      options?.targetVersion ??
+      (subj.syllabusVersion === 'editable-sample' || !subj.syllabusVersion ? 'nctb-full' : subj.syllabusVersion);
+
+    const needsSubjectUpgrade =
+      subj.syllabusVersion !== nextVersion ||
+      subj.nctbCode !== tpl.nctbCode ||
+      subj.banglaName !== tpl.banglaName ||
+      subj.verificationStatus !== tpl.verificationStatus ||
+      subj.source !== tpl.source ||
+      subj.editionNote !== tpl.editionNote;
+
+    if (needsSubjectUpgrade) {
+      updatedSubjectsCount++;
+    }
+
+    nextSubjects.push({
+      ...subj,
+      nctbCode: tpl.nctbCode,
+      banglaName: tpl.banglaName,
+      syllabusVersion: nextVersion,
+      verificationStatus: tpl.verificationStatus,
+      source: tpl.source,
+      editionNote: tpl.editionNote,
+    });
+
+    const targetTemplates = selectChaptersForSyllabusVersion(tpl, nextVersion);
+    const matchedExistingIds = new Set<string>();
+
+    // Index existing chapters by stableKey or chapterNumber
+    const byStableKey = new Map<string, Chapter>();
+    const byNumber = new Map<number, Chapter>();
+    for (const ex of subjChapters) {
+      if (ex.stableKey) byStableKey.set(ex.stableKey, ex);
+      if (!byNumber.has(ex.chapterNumber)) byNumber.set(ex.chapterNumber, ex);
+    }
+
+    for (const tplCh of targetTemplates) {
+      const matched = byStableKey.get(tplCh.stableKey) ?? byNumber.get(tplCh.number);
+      if (matched) {
+        matchedExistingIds.add(matched.id);
+        const hasProgress = chapterHasUserProgress(matched);
+        const generated = createChapterFromSyllabusEntry(subj.id, tplCh, {
+          isDemo: matched.isDemo,
+        });
+
+        if (hasProgress) {
+          // Never overwrite user progress, notes, tasks, or completed topics
+          const needsMetaEnrich =
+            matched.stableKey !== tplCh.stableKey ||
+            matched.banglaTitle !== tplCh.banglaTitle ||
+            !matched.concepts?.length ||
+            !matched.objectives?.length ||
+            typeof matched.estimatedMinutes !== 'number' ||
+            matched.isShortSyllabus !== tplCh.isShortSyllabus;
+
+          if (needsMetaEnrich) {
+            enrichedChaptersCount++;
+          }
+
+          nextChapters.push({
+            ...matched,
+            stableKey: matched.stableKey ?? tplCh.stableKey,
+            banglaTitle: matched.banglaTitle ?? tplCh.banglaTitle,
+            concepts: matched.concepts?.length ? matched.concepts : tplCh.concepts,
+            objectives: matched.objectives?.length ? matched.objectives : tplCh.objectives,
+            estimatedMinutes: matched.estimatedMinutes ?? tplCh.estimatedMinutes,
+            isShortSyllabus: tplCh.isShortSyllabus,
+          });
+        } else {
+          // Untouched placeholder chapter: safely populate verified NCTB title & topics while keeping its exact ID
+          const needsUpdate =
+            matched.title !== generated.title ||
+            matched.banglaTitle !== generated.banglaTitle ||
+            matched.stableKey !== generated.stableKey ||
+            matched.topics.length !== generated.topics.length;
+
+          if (needsUpdate) {
+            enrichedChaptersCount++;
+          }
+
+          nextChapters.push({
+            ...matched,
+            stableKey: generated.stableKey,
+            title: generated.title,
+            banglaTitle: generated.banglaTitle,
+            concepts: generated.concepts,
+            objectives: generated.objectives,
+            estimatedMinutes: generated.estimatedMinutes,
+            difficulty: generated.difficulty,
+            isShortSyllabus: generated.isShortSyllabus,
+            topics: generated.topics,
+          });
+        }
+      } else {
+        // Missing verified chapter (e.g. Physics 2nd Ch 11, Bio Ch 12, Humanities/Business missing chapters)
+        let candidate = createChapterFromSyllabusEntry(subj.id, tplCh);
+        if (usedChapterIds.has(candidate.id)) {
+          candidate = createChapterFromSyllabusEntry(subj.id, tplCh, {
+            uniqueSuffix: Math.random().toString(36).slice(2, 6),
+          });
+        }
+        usedChapterIds.add(candidate.id);
+        nextChapters.push(candidate);
+        addedChaptersCount++;
+      }
+    }
+
+    // Keep any extra/custom chapters or chapters with user progress (never delete user chapters or progress)
+    for (const ex of subjChapters) {
+      if (!matchedExistingIds.has(ex.id)) {
+        if (options?.pruneUntouchedNonTargetChapters && !chapterHasUserProgress(ex)) {
+          continue;
+        }
+        nextChapters.push(ex);
+      }
+    }
+  }
+
+  return {
+    subjects: nextSubjects.sort((a, b) => a.order - b.order),
+    chapters: nextChapters.sort((a, b) => a.chapterNumber - b.chapterNumber),
+    migrated: updatedSubjectsCount > 0 || enrichedChaptersCount > 0 || addedChaptersCount > 0,
+    updatedSubjectsCount,
+    enrichedChaptersCount,
+    addedChaptersCount,
+  };
+}
+
 export async function loadAllData() {
   const db = await getDB();
   const [
@@ -178,6 +399,7 @@ export async function loadAllData() {
     achievements,
     activeTimer,
     cloudConfig,
+    syllabusMigrationVersion,
   ] = await Promise.all([
     db.get('profile', 'primary-student'),
     db.getAll('subjects'),
@@ -190,12 +412,34 @@ export async function loadAllData() {
     db.getAll('achievements'),
     db.get('meta', 'activeTimer') as Promise<ActiveTimerState | undefined>,
     db.get('meta', 'cloudConfig') as Promise<CloudSyncConfig | undefined>,
+    db.get('meta', 'syllabusMigrationVersion') as Promise<number | undefined>,
   ]);
+
+  let finalSubjects = subjects.sort((a, b) => a.order - b.order);
+  let finalChapters = chapters.sort((a, b) => a.chapterNumber - b.chapterNumber);
+
+  if (finalSubjects.length > 0 && syllabusMigrationVersion !== SYLLABUS_MIGRATION_VERSION) {
+    const result = migrateSyllabusPreservingProgress(finalSubjects, finalChapters);
+    finalSubjects = result.subjects;
+    finalChapters = result.chapters;
+
+    const tx = db.transaction(['subjects', 'chapters', 'meta'], 'readwrite');
+    if (result.migrated) {
+      for (const s of finalSubjects) {
+        await tx.objectStore('subjects').put(s);
+      }
+      for (const c of finalChapters) {
+        await tx.objectStore('chapters').put(c);
+      }
+    }
+    await tx.objectStore('meta').put(SYLLABUS_MIGRATION_VERSION, 'syllabusMigrationVersion');
+    await tx.done;
+  }
 
   return {
     profile: profile ?? null,
-    subjects: subjects.sort((a, b) => a.order - b.order),
-    chapters: chapters.sort((a, b) => a.chapterNumber - b.chapterNumber),
+    subjects: finalSubjects,
+    chapters: finalChapters,
     tasks,
     sessions,
     revisions,
@@ -254,6 +498,16 @@ export async function saveChaptersBulk(chapters: Chapter[]): Promise<void> {
 export async function deleteChapter(chapterId: string): Promise<void> {
   const db = await getDB();
   await db.delete('chapters', chapterId);
+}
+
+export async function deleteChaptersBulk(chapterIds: string[]): Promise<void> {
+  if (!chapterIds.length) return;
+  const db = await getDB();
+  const tx = db.transaction('chapters', 'readwrite');
+  for (const id of chapterIds) {
+    await tx.store.delete(id);
+  }
+  await tx.done;
 }
 
 export async function saveTask(task: StudyTask): Promise<void> {
@@ -370,7 +624,7 @@ export async function importBackupFromJson(rawJson: string): Promise<{ importedC
 
   const db = await getDB();
   const tx = db.transaction(
-    ['profile', 'subjects', 'chapters', 'tasks', 'sessions', 'revisions', 'exams', 'events', 'achievements'],
+    ['profile', 'subjects', 'chapters', 'tasks', 'sessions', 'revisions', 'exams', 'events', 'achievements', 'meta'],
     'readwrite'
   );
 
@@ -384,6 +638,7 @@ export async function importBackupFromJson(rawJson: string): Promise<{ importedC
     tx.objectStore('exams').clear(),
     tx.objectStore('events').clear(),
     tx.objectStore('achievements').clear(),
+    tx.objectStore('meta').delete('syllabusMigrationVersion'),
   ]);
 
   if (payload.profile && typeof payload.profile === 'object') {
@@ -469,7 +724,11 @@ export async function loadSampleDemoDataset(currentProfile: UserProfile): Promis
     ? currentProfile.selectedSubjectIds
     : getDefaultSubjectCodesForGroup(currentProfile.group);
 
-  const { subjects, chapters } = buildSubjectsAndChaptersForCodes(codes, currentProfile.optionalSubjectId);
+  const { subjects, chapters } = buildSubjectsAndChaptersForCodes(
+    codes,
+    currentProfile.optionalSubjectId,
+    currentProfile.syllabusVersion ?? 'nctb-full'
+  );
   const todayStr = formatLocalDate(new Date());
   const yesterdayStr = addDaysLocal(todayStr, -1);
   const twoDaysAgoStr = addDaysLocal(todayStr, -2);

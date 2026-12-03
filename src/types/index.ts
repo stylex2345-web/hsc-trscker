@@ -67,6 +67,10 @@ export interface TimerSettings {
   soundEnabled: boolean;
 }
 
+export type SyllabusVerificationStatus = 'verified' | 'partial' | 'unverified';
+
+export type SyllabusVersion = 'nctb-full' | 'nctb-short' | 'custom' | 'editable-sample';
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -75,6 +79,7 @@ export interface UserProfile {
   group: AcademicGroup;
   selectedSubjectIds: string[];
   optionalSubjectId: string;
+  syllabusVersion?: SyllabusVersion;
   dailyGoalMinutes: number;
   preferredSchedule: 'Morning' | 'Afternoon' | 'Evening' | 'Night Owl' | 'Flexible';
   preferredStudySlot: string;
@@ -95,14 +100,19 @@ export interface UserProfile {
 export interface Subject {
   id: string;
   code: string;
+  nctbCode?: string;
   name: string;
   shortName: string;
+  banglaName?: string;
   paper: '1st Paper' | '2nd Paper' | 'Single';
   category: 'Compulsory' | 'Science' | 'Business Studies' | 'Humanities' | 'Custom';
   isOptional: boolean;
   color: string;
   iconName: string;
-  syllabusVersion: 'editable-sample' | 'custom';
+  syllabusVersion: SyllabusVersion;
+  verificationStatus?: SyllabusVerificationStatus;
+  source?: string;
+  editionNote?: string;
   isCustom: boolean;
   order: number;
   createdAt: string;
@@ -157,10 +167,16 @@ export interface ChapterRevisionHistory {
 
 export interface Chapter {
   id: string;
+  stableKey?: string;
   subjectId: string;
   chapterNumber: number;
   title: string;
+  banglaTitle?: string;
   description?: string;
+  concepts?: string[];
+  objectives?: string[];
+  estimatedMinutes?: number;
+  isShortSyllabus?: boolean;
   tasks: ChapterTask[];
   topics: TopicItem[];
   status: ChapterStatus;

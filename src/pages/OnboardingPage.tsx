@@ -5,16 +5,21 @@ import { useApp } from '../context/AppContext';
 import {
   AcademicGroup,
   EducationBoard,
+  SyllabusVersion,
   ThemePreference,
   UserProfile,
 } from '../types';
 import {
   HSC_SUBJECT_CATALOG,
   buildSubjectsAndChaptersForCodes,
+  getCatalogForGroup,
+  getDefaultOptionalCodeForGroup,
   getDefaultSubjectCodesForGroup,
 } from '../data/syllabusData';
 import { createDefaultProfile } from '../db/database';
 import { requestNotificationPermission } from '../services/notificationsService';
+import { TopCornerMenus } from '../components/TopCornerMenus';
+import { CreatorProfileCard } from '../components/CreatorProfileCard';
 
 const BOARDS: EducationBoard[] = [
   'Dhaka',
@@ -47,6 +52,9 @@ export const OnboardingPage: React.FC = () => {
   const [group, setGroup] = useState<AcademicGroup>(initial.group);
   const [selectedCodes, setSelectedCodes] = useState<string[]>(initial.selectedSubjectIds);
   const [optionalCode, setOptionalCode] = useState<string>(initial.optionalSubjectId);
+  const [syllabusVersion, setSyllabusVersion] = useState<SyllabusVersion>(
+    initial.syllabusVersion === 'nctb-short' ? 'nctb-short' : 'nctb-full'
+  );
   const [dailyGoalMinutes, setDailyGoalMinutes] = useState<number>(initial.dailyGoalMinutes);
   const [preferredSchedule, setPreferredSchedule] = useState<UserProfile['preferredSchedule']>(
     initial.preferredSchedule
@@ -62,9 +70,7 @@ export const OnboardingPage: React.FC = () => {
     setGroup(nextGroup);
     const defaults = getDefaultSubjectCodesForGroup(nextGroup);
     setSelectedCodes(defaults);
-    if (nextGroup === 'Science') setOptionalCode('BIO-1');
-    else if (nextGroup === 'Business Studies') setOptionalCode('PMM-1');
-    else setOptionalCode('SOC-1');
+    setOptionalCode(getDefaultOptionalCodeForGroup(nextGroup));
   };
 
   const toggleSubjectCode = (code: string) => {
@@ -100,6 +106,7 @@ export const OnboardingPage: React.FC = () => {
       group,
       selectedSubjectIds: finalCodes,
       optionalSubjectId: optionalCode,
+      syllabusVersion,
       dailyGoalMinutes,
       preferredSchedule,
       preferredStudySlot,
@@ -113,16 +120,18 @@ export const OnboardingPage: React.FC = () => {
       onboardingCompleted: true,
     };
 
-    const { subjects, chapters } = buildSubjectsAndChaptersForCodes(finalCodes, optionalCode);
+    const { subjects, chapters } = buildSubjectsAndChaptersForCodes(
+      finalCodes,
+      optionalCode,
+      syllabusVersion
+    );
     await completeOnboarding(nextProfile, subjects, chapters, withDemoData);
     setIsSubmitting(false);
     navigate('/dashboard', { replace: true });
   };
 
   const availableSubjects = useMemo(() => {
-    return HSC_SUBJECT_CATALOG.filter(
-      (s) => s.category === 'Compulsory' || s.category === group
-    );
+    return getCatalogForGroup(group);
   }, [group]);
 
   const optionalCandidates = useMemo(() => {
@@ -135,11 +144,14 @@ export const OnboardingPage: React.FC = () => {
     <div className="min-h-screen bg-slate-50 dark:bg-[#0B0D17] text-slate-900 dark:text-[#F8FAFC] flex flex-col justify-center px-4 py-8">
       <div className="max-w-2xl w-full mx-auto">
         {/* Progress Header */}
-        <div className="flex items-center justify-between mb-4 text-xs text-slate-500 dark:text-slate-400">
-          <span className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-            HSC Study OS Setup
-          </span>
-          <span className="font-mono-tabular">Step {step} of 10</span>
+        <div className="flex items-center justify-between gap-3 mb-4 text-xs text-slate-500 dark:text-slate-400">
+          <div>
+            <span className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+              HSC Study OS Setup
+            </span>
+            <span className="ml-2.5 font-mono-tabular">Step {step} of 10</span>
+          </div>
+          <TopCornerMenus variant="landing" />
         </div>
         <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden mb-6">
           <div
@@ -265,13 +277,49 @@ export const OnboardingPage: React.FC = () => {
 
           {step === 5 && (
             <div>
-              <h2 className="font-display text-xl sm:text-2xl font-bold">Confirm your subjects</h2>
+              <h2 className="font-display text-xl sm:text-2xl font-bold">Confirm your subjects & syllabus</h2>
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                Selected subjects include an editable sample HSC syllabus. You can add custom subjects later too.
+                Choose your syllabus version and customize compulsory, group, or optional subjects.
               </p>
+
+              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setSyllabusVersion('nctb-full')}
+                  className={`p-3 rounded-xl border text-left transition-colors ${
+                    syllabusVersion === 'nctb-full'
+                      ? 'border-violet-500 bg-violet-500/12 text-slate-900 dark:text-white'
+                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1B2033] text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">NCTB Full Syllabus</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    All textbook chapters in official sequence
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyllabusVersion('nctb-short')}
+                  className={`p-3 rounded-xl border text-left transition-colors ${
+                    syllabusVersion === 'nctb-short'
+                      ? 'border-violet-500 bg-violet-500/12 text-slate-900 dark:text-white'
+                      : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1B2033] text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">NCTB Short / Priority Chapters</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Focuses on core board-shortlisted chapters first
+                  </div>
+                </button>
+              </div>
+
               <div className="mt-4 max-h-80 overflow-y-auto pr-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {availableSubjects.map((s) => {
                   const active = selectedCodes.includes(s.code);
+                  const chCount =
+                    syllabusVersion === 'nctb-short' && s.chapters.some((c) => c.isShortSyllabus)
+                      ? s.chapters.filter((c) => c.isShortSyllabus).length
+                      : s.chapters.length;
                   return (
                     <button
                       key={s.code}
@@ -283,7 +331,14 @@ export const OnboardingPage: React.FC = () => {
                           : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1B2033] text-slate-600 dark:text-slate-400'
                       }`}
                     >
-                      <span className="truncate font-medium">{s.name}</span>
+                      <div className="min-w-0">
+                        <div className="truncate font-medium">{s.name}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {s.verificationStatus === 'unverified'
+                            ? 'UNVERIFIED · Add chapters manually'
+                            : `${chCount} chapters${s.verificationStatus === 'partial' ? ' · Edition note' : ''}`}
+                        </div>
+                      </div>
                       {active && <Check className="w-4 h-4 text-violet-500 shrink-0" />}
                     </button>
                   );
@@ -519,6 +574,8 @@ export const OnboardingPage: React.FC = () => {
             )}
           </div>
         </div>
+
+        <CreatorProfileCard variant="compact" className="mt-5" />
       </div>
     </div>
   );

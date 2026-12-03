@@ -1,18 +1,23 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
+import { TopCornerMenus } from '../components/TopCornerMenus';
+import { CreatorProfileCard } from '../components/CreatorProfileCard';
 
 export const PrivacyPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0B0D17] text-slate-900 dark:text-[#F8FAFC] px-4 py-10">
       <div className="max-w-3xl mx-auto">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Home</span>
-        </Link>
+        <div className="flex items-center justify-between gap-4">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Home</span>
+          </Link>
+          <TopCornerMenus variant="landing" />
+        </div>
 
         <h1 className="mt-6 font-display text-3xl font-bold">Privacy Policy</h1>
         <p className="mt-3 text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -46,6 +51,8 @@ export const PrivacyPage: React.FC = () => {
               You can export your complete study backup as JSON, download study statistics as CSV, or permanently wipe all stored records at any time from Settings.
             </p>
           </div>
+
+          <CreatorProfileCard variant="banner" />
         </div>
       </div>
     </div>

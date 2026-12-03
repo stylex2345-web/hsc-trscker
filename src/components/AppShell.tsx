@@ -22,6 +22,8 @@ import {
 import { useApp } from '../context/AppContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PWAInstallButton } from './PWAInstallButton';
+import { TopCornerMenus } from './TopCornerMenus';
+import { CreatorProfileCard } from './CreatorProfileCard';
 
 interface NavItem {
   to: string;
@@ -128,6 +130,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <span className="font-mono-tabular">{formatTimerMini(timerElapsedMs)}</span>
             </button>
           )}
+          <CreatorProfileCard variant="sidebar" />
           <div className="flex items-center justify-between gap-2">
             <PWAInstallButton />
             <button
@@ -179,23 +182,24 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 {formatTimerMini(timerElapsedMs)}
               </button>
             )}
-            <div className="lg:hidden flex items-center gap-1.5">
+            <div className="lg:hidden flex items-center gap-1">
               <PWAInstallButton />
               <button
                 onClick={toggleTheme}
                 aria-label="Toggle theme"
-                className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5"
+                className="inline-flex items-center justify-center min-h-[36px] min-w-[36px] rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5"
               >
                 {resolvedDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
             </div>
-            <div className="hidden lg:flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+            <div className="hidden xl:flex items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400 mr-1">
               <span>{profile?.academicYear ?? 'HSC'}</span>
               <span aria-hidden="true">·</span>
               <span>{profile?.board ?? 'Dhaka'} Board</span>
               <span aria-hidden="true">·</span>
               <span>{profile?.group ?? 'Science'}</span>
             </div>
+            <TopCornerMenus variant="workspace" />
           </div>
         </header>
 
@@ -214,8 +218,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </div>
         )}
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
-          {children}
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10 max-w-7xl w-full mx-auto flex flex-col">
+          <div className="flex-1">{children}</div>
+          <CreatorProfileCard variant="banner" className="mt-10" />
         </main>
       </div>
 
@@ -302,9 +307,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     </button>
                   );
                 })}
+              </div>
+              <CreatorProfileCard variant="compact" className="mt-4" />
             </div>
           </div>
-        </div>
       )}
     </div>
   );

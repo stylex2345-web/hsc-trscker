@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AcademicGroup,
   AchievementUnlock,
   ActiveTimerState,
   CalendarEvent,
@@ -10,6 +11,7 @@ import {
   StudySession,
   StudyTask,
   Subject,
+  SyllabusVersion,
   TimerMode,
   UserProfile,
 } from '../types';
@@ -18,6 +20,7 @@ import {
   clearAllDatabase,
   createDefaultProfile,
   deleteChapter as dbDeleteChapter,
+  deleteChaptersBulk,
   deleteExam as dbDeleteExam,
   deleteEvent as dbDeleteEvent,
   deleteRevision as dbDeleteRevision,
@@ -27,6 +30,7 @@ import {
   importBackupFromJson,
   loadAllData,
   loadSampleDemoDataset,
+  migrateSyllabusPreservingProgress,
   removeDemoRecordsOnly,
   saveAchievementUnlock,
   saveActiveTimer,
@@ -43,6 +47,14 @@ import {
   saveSubjectsBulk,
   saveTask as dbSaveTask,
 } from '../db/database';
+import {
+  createChapterFromSyllabusEntry,
+  createSubjectFromTemplate,
+  getCatalogSubjectByCode,
+  getDefaultOptionalCodeForGroup,
+  getDefaultSubjectCodesForGroup,
+  selectChaptersForSyllabusVersion,
+} from '../data/syllabusData';
 import {
   ACHIEVEMENT_CATALOG,
   deriveChapterStatus,
@@ -91,6 +103,16 @@ interface AppContextValue {
 
   addOrUpdateSubject: (subject: Subject) => Promise<void>;
   removeSubject: (subjectId: string) => Promise<void>;
+  syncSubjectWithSyllabusCatalog: (subjectId: string, targetVersion?: SyllabusVersion) => Promise<void>;
+  syncAllSubjectsSyllabusVersion: (targetVersion: SyllabusVersion) => Promise<void>;
+  applyGroupAndSubjectSelection: (params: {
+    group: AcademicGroup;
+    selectedCodes: string[];
+    optionalCode: string;
+    syllabusVersion: SyllabusVersion;
+    keepProgressAndOtherSubjects?: boolean;
+  }) => Promise<void>;
+  restoreDefaultSyllabusForGroup: (group: AcademicGroup, syllabusVersion?: SyllabusVersion) => Promise<void>;
   addOrUpdateChapter: (chapter: Chapter, options?: { skipAutoRevision?: boolean }) => Promise<void>;
   saveManyChapters: (chapters: Chapter[]) => Promise<void>;
   removeChapter: (chapterId: string) => Promise<void>;
@@ -365,6 +387,228 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSubjects((prev) => prev.filter((s) => s.id !== subjectId));
     setChapters((prev) => prev.filter((c) => c.subjectId !== subjectId));
   }, []);
+
+  const syncSubjectWithSyllabusCatalog = useCallback(
+    async (subjectId: string, targetVersion?: SyllabusVersion) => {
+      const targetSubj = subjects.find((s) => s.id === subjectId);
+      if (!targetSubj) return;
+      const versionToUse = targetVersion ?? targetSubj.syllabusVersion;
+
+      if (versionToUse === 'custom' || targetSubj.isCustom) {
+        const nextSubj: Subject = { ...targetSubj, syllabusVersion: versionToUse };
+        await dbSaveSubject(nextSubj);
+        setSubjects((prev) => prev.map((s) => (s.id === subjectId ? nextSubj : s)));
+        return;
+      }
+
+      const prevSubjChapters = chapters.filter((c) => c.subjectId === subjectId);
+      const res = migrateSyllabusPreservingProgress(subjects, chapters, {
+        targetVersion: versionToUse,
+        subjectIdsFilter: new Set([subjectId]),
+        pruneUntouchedNonTargetChapters: versionToUse === 'nctb-short',
+      });
+
+      const nextIds = new Set(res.chapters.map((c) => c.id));
+      const removedIds = prevSubjChapters.filter((c) => !nextIds.has(c.id)).map((c) => c.id);
+      if (removedIds.length > 0) {
+        await deleteChaptersBulk(removedIds);
+      }
+
+      const updatedSubj = res.subjects.find((s) => s.id === subjectId);
+      const updatedSubjChapters = res.chapters.filter((c) => c.subjectId === subjectId);
+      if (updatedSubj) await dbSaveSubject(updatedSubj);
+      if (updatedSubjChapters.length > 0) await saveChaptersBulk(updatedSubjChapters);
+
+      setSubjects(res.subjects);
+      setChapters(res.chapters);
+      pushToast({
+        title: 'Syllabus Updated',
+        description: `${targetSubj.shortName} synced (${versionToUse === 'nctb-short' ? 'Short Syllabus' : 'NCTB Full Syllabus'}) with all progress preserved.`,
+        tone: 'success',
+      });
+    },
+    [subjects, chapters, pushToast]
+  );
+
+  const syncAllSubjectsSyllabusVersion = useCallback(
+    async (targetVersion: SyllabusVersion) => {
+      const res = migrateSyllabusPreservingProgress(subjects, chapters, {
+        targetVersion,
+        pruneUntouchedNonTargetChapters: targetVersion === 'nctb-short',
+      });
+      const nextIds = new Set(res.chapters.map((c) => c.id));
+      const removedIds = chapters.filter((c) => !nextIds.has(c.id)).map((c) => c.id);
+      if (removedIds.length > 0) {
+        await deleteChaptersBulk(removedIds);
+      }
+      await saveSubjectsBulk(res.subjects);
+      await saveChaptersBulk(res.chapters);
+
+      if (profile) {
+        const nextProfile = { ...profile, syllabusVersion: targetVersion };
+        await dbSaveProfile(nextProfile);
+        setProfile(nextProfile);
+      }
+      setSubjects(res.subjects);
+      setChapters(res.chapters);
+      pushToast({
+        title: 'Syllabus Version Applied',
+        description: `Switched catalog subjects to ${targetVersion === 'nctb-short' ? 'NCTB Short / Priority' : 'NCTB Full'} without removing existing progress.`,
+        tone: 'success',
+      });
+    },
+    [subjects, chapters, profile, pushToast]
+  );
+
+  const applyGroupAndSubjectSelection = useCallback(
+    async (params: {
+      group: AcademicGroup;
+      selectedCodes: string[];
+      optionalCode: string;
+      syllabusVersion: SyllabusVersion;
+      keepProgressAndOtherSubjects?: boolean;
+    }) => {
+      const keepOthers = params.keepProgressAndOtherSubjects ?? true;
+      const selectedSet = new Set(params.selectedCodes);
+      const now = new Date().toISOString();
+
+      const updatedSubjects: Subject[] = [];
+      const newChapters: Chapter[] = [];
+      const removedSubjectIds: string[] = [];
+
+      // Update or remove existing subjects
+      for (const ex of subjects) {
+        if (ex.isCustom || selectedSet.has(ex.code) || keepOthers) {
+          updatedSubjects.push({
+            ...ex,
+            isOptional: ex.code === params.optionalCode,
+          });
+        } else {
+          removedSubjectIds.push(ex.id);
+        }
+      }
+
+      // Add newly selected subjects
+      let maxOrder = updatedSubjects.reduce((m, s) => Math.max(m, s.order), 0);
+      const existingCodes = new Set(updatedSubjects.map((s) => s.code));
+      for (const code of params.selectedCodes) {
+        if (existingCodes.has(code)) continue;
+        const tpl = getCatalogSubjectByCode(code);
+        if (!tpl) continue;
+        maxOrder += 1;
+        const newSubj = createSubjectFromTemplate(tpl, {
+          order: maxOrder,
+          isOptional: tpl.code === params.optionalCode,
+          syllabusVersion: params.syllabusVersion,
+          createdAt: now,
+        });
+        updatedSubjects.push(newSubj);
+        const tplChs = selectChaptersForSyllabusVersion(tpl, params.syllabusVersion);
+        for (const ch of tplChs) {
+          newChapters.push(createChapterFromSyllabusEntry(newSubj.id, ch));
+        }
+      }
+
+      for (const rid of removedSubjectIds) {
+        await dbDeleteSubject(rid);
+      }
+      if (updatedSubjects.length > 0) await saveSubjectsBulk(updatedSubjects);
+      if (newChapters.length > 0) await saveChaptersBulk(newChapters);
+
+      const finalCodes = Array.from(new Set([...params.selectedCodes]));
+      if (profile) {
+        const nextProfile: UserProfile = {
+          ...profile,
+          group: params.group,
+          selectedSubjectIds: finalCodes,
+          optionalSubjectId: params.optionalCode,
+          syllabusVersion: params.syllabusVersion,
+        };
+        await dbSaveProfile(nextProfile);
+        setProfile(nextProfile);
+      }
+
+      const removedIdSet = new Set(removedSubjectIds);
+      setSubjects(updatedSubjects.sort((a, b) => a.order - b.order));
+      setChapters((prev) =>
+        [...prev.filter((c) => !removedIdSet.has(c.subjectId)), ...newChapters].sort(
+          (a, b) => a.chapterNumber - b.chapterNumber
+        )
+      );
+
+      pushToast({
+        title: 'Subjects & Group Updated',
+        description: keepOthers
+          ? 'Added new subjects while keeping all existing subjects, sessions, and notes intact.'
+          : 'Updated active group subjects. All study sessions and exam logs remain preserved.',
+        tone: 'success',
+      });
+    },
+    [subjects, profile, pushToast]
+  );
+
+  const restoreDefaultSyllabusForGroup = useCallback(
+    async (group: AcademicGroup, syllabusVersion?: SyllabusVersion) => {
+      const targetVersion = syllabusVersion ?? profile?.syllabusVersion ?? 'nctb-full';
+      const defaultCodes = getDefaultSubjectCodesForGroup(group);
+      const optionalCode = getDefaultOptionalCodeForGroup(group);
+
+      const now = new Date().toISOString();
+      const updatedSubjects: Subject[] = [...subjects];
+      const existingByCode = new Map(updatedSubjects.map((s) => [s.code, s]));
+      const addedChapters: Chapter[] = [];
+
+      let maxOrder = updatedSubjects.reduce((m, s) => Math.max(m, s.order), 0);
+      for (const code of defaultCodes) {
+        if (existingByCode.has(code)) continue;
+        const tpl = getCatalogSubjectByCode(code);
+        if (!tpl) continue;
+        maxOrder += 1;
+        const newSubj = createSubjectFromTemplate(tpl, {
+          order: maxOrder,
+          isOptional: tpl.code === optionalCode,
+          syllabusVersion: targetVersion,
+          createdAt: now,
+        });
+        updatedSubjects.push(newSubj);
+        for (const ch of selectChaptersForSyllabusVersion(tpl, targetVersion)) {
+          addedChapters.push(createChapterFromSyllabusEntry(newSubj.id, ch));
+        }
+      }
+
+      const defaultIdSet = new Set(
+        defaultCodes.map((c) => `subj-${c.toLowerCase()}`)
+      );
+      const mergedChapters = [...chapters, ...addedChapters];
+      const res = migrateSyllabusPreservingProgress(updatedSubjects, mergedChapters, {
+        targetVersion,
+        subjectIdsFilter: defaultIdSet,
+      });
+
+      await saveSubjectsBulk(res.subjects);
+      await saveChaptersBulk(res.chapters);
+
+      if (profile) {
+        const nextProfile: UserProfile = {
+          ...profile,
+          group,
+          selectedSubjectIds: Array.from(new Set([...profile.selectedSubjectIds, ...defaultCodes])),
+          syllabusVersion: targetVersion,
+        };
+        await dbSaveProfile(nextProfile);
+        setProfile(nextProfile);
+      }
+
+      setSubjects(res.subjects);
+      setChapters(res.chapters);
+      pushToast({
+        title: `Restored ${group} Default Syllabus`,
+        description: `Populated missing NCTB chapters while preserving all existing progress.`,
+        tone: 'success',
+      });
+    },
+    [subjects, chapters, profile, pushToast]
+  );
 
   const addOrUpdateChapter = useCallback(
     async (chapter: Chapter, options?: { skipAutoRevision?: boolean }) => {
@@ -784,6 +1028,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     completeOnboarding,
     addOrUpdateSubject,
     removeSubject,
+    syncSubjectWithSyllabusCatalog,
+    syncAllSubjectsSyllabusVersion,
+    applyGroupAndSubjectSelection,
+    restoreDefaultSyllabusForGroup,
     addOrUpdateChapter,
     saveManyChapters,
     removeChapter,

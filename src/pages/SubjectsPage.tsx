@@ -5,18 +5,32 @@ import { useApp } from '../context/AppContext';
 import { formatMinutesToHours, getSubjectCompletion } from '../services/analyticsService';
 import { SubjectIcon } from '../components/SubjectIcon';
 import { Subject } from '../types';
-import { HSC_SUBJECT_CATALOG, createChapterFromTemplate } from '../data/syllabusData';
+import {
+  HSC_SUBJECT_CATALOG,
+  createChapterFromSyllabusEntry,
+  createChapterFromTemplate,
+  createSubjectFromTemplate,
+  selectChaptersForSyllabusVersion,
+} from '../data/syllabusData';
 import { exportFileCrossPlatform } from '../services/nativeBridge';
 
 const SUBJECT_COLORS = ['#8B5CF6', '#6366F1', '#38BDF8', '#10B981', '#F59E0B', '#EC4899', '#14B8A6'];
 
+function formatSyllabusVersionLabel(v: Subject['syllabusVersion']): string {
+  if (v === 'nctb-full') return 'NCTB Full';
+  if (v === 'nctb-short') return 'NCTB Short';
+  if (v === 'editable-sample') return 'Sample';
+  return 'Custom';
+}
+
 export const SubjectsPage: React.FC = () => {
-  const { subjects, chapters, addOrUpdateSubject, saveManyChapters, pushToast } = useApp();
+  const { profile, subjects, chapters, addOrUpdateSubject, saveManyChapters, pushToast } = useApp();
   const navigate = useNavigate();
 
   const [query, setQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [catalogFilter, setCatalogFilter] = useState<string>('All');
 
   const [newName, setNewName] = useState('');
   const [newCode, setNewCode] = useState('');
@@ -72,31 +86,32 @@ export const SubjectsPage: React.FC = () => {
       pushToast({ title: 'Already Added', description: `${tpl.name} is already in your list.`, tone: 'info' });
       return;
     }
-    const id = `subj-${tpl.code.toLowerCase()}`;
-    await addOrUpdateSubject({
-      id,
-      code: tpl.code,
-      name: tpl.name,
-      shortName: tpl.shortName,
-      paper: tpl.paper,
-      category: tpl.category,
-      isOptional: false,
-      color: tpl.color,
-      iconName: tpl.iconName,
-      syllabusVersion: 'editable-sample',
-      isCustom: false,
+    const targetVersion = profile?.syllabusVersion === 'nctb-short' ? 'nctb-short' : 'nctb-full';
+    const subject = createSubjectFromTemplate(tpl, {
       order: subjects.length + 1,
-      createdAt: new Date().toISOString(),
+      isOptional: false,
+      syllabusVersion: targetVersion,
     });
-    const newChs = tpl.chapters.map((c) => createChapterFromTemplate(id, c.number, c.title, c.topics));
-    await saveManyChapters(newChs);
+    await addOrUpdateSubject(subject);
+    const tplChapters = selectChaptersForSyllabusVersion(tpl, targetVersion);
+    const newChs = tplChapters.map((c) => createChapterFromSyllabusEntry(subject.id, c));
+    if (newChs.length > 0) {
+      await saveManyChapters(newChs);
+    }
     setAddModalOpen(false);
-    pushToast({ title: 'Subject Added', description: tpl.name, tone: 'success' });
+    pushToast({
+      title: 'Subject Added',
+      description:
+        tpl.verificationStatus === 'unverified'
+          ? `${tpl.name} added (UNVERIFIED — add chapters from your textbook).`
+          : `${tpl.name} (${newChs.length} chapters)`,
+      tone: 'success',
+    });
   };
 
   const handleExportSyllabusJson = async () => {
     const payload = {
-      format: 'hsc-study-os-syllabus-v1',
+      format: 'hsc-study-os-syllabus-v2',
       exportedAt: new Date().toISOString(),
       subjects: subjects.map((s) => ({
         ...s,
@@ -105,7 +120,13 @@ export const SubjectsPage: React.FC = () => {
           .map((c) => ({
             chapterNumber: c.chapterNumber,
             title: c.title,
-            topics: c.topics.map((t) => t.title),
+            banglaTitle: c.banglaTitle,
+            concepts: c.concepts,
+            objectives: c.objectives,
+            topics: c.topics.map((t) => ({
+              title: t.title,
+              subtopics: t.subtopics.map((st) => st.title),
+            })),
           })),
       })),
     };
@@ -130,9 +151,17 @@ export const SubjectsPage: React.FC = () => {
         subjects?: Array<{
           code?: string;
           name: string;
+          banglaName?: string;
           paper?: Subject['paper'];
           color?: string;
-          chapters?: Array<{ chapterNumber?: number; title: string; topics?: string[] }>;
+          chapters?: Array<{
+            chapterNumber?: number;
+            title: string;
+            banglaTitle?: string;
+            concepts?: string[];
+            objectives?: string[];
+            topics?: Array<string | { title: string; subtopics?: string[] }>;
+          }>;
         }>;
       };
       if (!Array.isArray(parsed.subjects)) {
@@ -146,6 +175,7 @@ export const SubjectsPage: React.FC = () => {
           code: s.code || 'IMP',
           name: s.name,
           shortName: s.name.slice(0, 18),
+          banglaName: s.banglaName,
           paper: s.paper || 'Single',
           category: 'Custom',
           isOptional: false,
@@ -158,7 +188,19 @@ export const SubjectsPage: React.FC = () => {
         });
         if (Array.isArray(s.chapters)) {
           const chs = s.chapters.map((ch, idx) =>
-            createChapterFromTemplate(id, ch.chapterNumber ?? idx + 1, ch.title, ch.topics ?? [])
+            createChapterFromTemplate(
+              id,
+              ch.chapterNumber ?? idx + 1,
+              ch.title,
+              (ch.topics ?? []).map((tp) =>
+                typeof tp === 'string' ? tp : { title: tp.title, subtopics: tp.subtopics ?? [] }
+              ),
+              {
+                banglaTitle: ch.banglaTitle,
+                concepts: ch.concepts,
+                objectives: ch.objectives,
+              }
+            )
           );
           await saveManyChapters(chs);
         }
@@ -215,12 +257,11 @@ export const SubjectsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Editable Sample Syllabus Notice */}
+      {/* NCTB Syllabus & Verification Notice */}
       <div className="rounded-xl border border-slate-200 dark:border-white/8 bg-white dark:bg-[#141827] px-4 py-3 flex items-start gap-3 text-xs text-slate-600 dark:text-slate-300">
         <Info className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />
         <span>
-          <strong>Syllabus Accuracy Note:</strong> Pre-loaded chapters are labeled as{' '}
-          <em>Editable Sample HSC Syllabus</em>. Open any subject to add, rename, reorder, delete chapters, or switch between full and custom syllabus modes.
+          <strong>NCTB Syllabus Database:</strong> Core Science, Business Studies, Humanities, and Compulsory subjects are populated from official NCTB textbook chapters with Bangla &amp; English titles. Any subject marked <em>UNVERIFIED</em> has no invented chapters — open it to add your textbook chapters directly.
         </span>
       </div>
 
@@ -290,9 +331,16 @@ export const SubjectsPage: React.FC = () => {
                         <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white truncate">
                           {subj.name}
                         </h3>
+                        {subj.banglaName && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                            {subj.banglaName}
+                          </p>
+                        )}
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                           {subj.code} · {subj.paper}
                           {subj.isOptional ? ' · Optional (4th)' : ''}
+                          {subj.verificationStatus === 'unverified' ? ' · UNVERIFIED' : ''}
+                          {subj.verificationStatus === 'partial' ? ' · Edition Note' : ''}
                         </p>
                       </div>
                     </div>
@@ -314,8 +362,7 @@ export const SubjectsPage: React.FC = () => {
                     {completed}/{subjChapters.length} chapters
                   </span>
                   <span>
-                    {formatMinutesToHours(totalMinutes)} ·{' '}
-                    {subj.syllabusVersion === 'editable-sample' ? 'Sample Syllabus' : 'Custom'}
+                    {formatMinutesToHours(totalMinutes)} · {formatSyllabusVersionLabel(subj.syllabusVersion)}
                   </span>
                 </div>
               </button>
@@ -339,17 +386,39 @@ export const SubjectsPage: React.FC = () => {
             </div>
 
             <div className="mb-6">
-              <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                Add from HSC Catalog
-              </h3>
-              <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 pr-1">
-                {HSC_SUBJECT_CATALOG.filter((c) => !subjects.some((s) => s.code === c.code)).map((tpl) => (
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Add from HSC Catalog
+                </h3>
+                <select
+                  value={catalogFilter}
+                  onChange={(e) => setCatalogFilter(e.target.value)}
+                  className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#1B2033] px-2.5 py-1 text-xs"
+                >
+                  <option value="All">All Groups</option>
+                  <option value="Compulsory">Compulsory</option>
+                  <option value="Science">Science</option>
+                  <option value="Business Studies">Business Studies</option>
+                  <option value="Humanities">Humanities</option>
+                </select>
+              </div>
+              <div className="max-h-52 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 pr-1">
+                {HSC_SUBJECT_CATALOG.filter(
+                  (c) =>
+                    !subjects.some((s) => s.code === c.code) &&
+                    (catalogFilter === 'All' || c.category === catalogFilter)
+                ).map((tpl) => (
                   <button
                     key={tpl.code}
                     onClick={() => handleAddFromCatalog(tpl.code)}
-                    className="p-2.5 rounded-xl border border-slate-200 dark:border-white/8 bg-slate-50 dark:bg-[#1B2033] hover:border-violet-500/40 text-left text-xs font-medium truncate"
+                    className="p-2.5 rounded-xl border border-slate-200 dark:border-white/8 bg-slate-50 dark:bg-[#1B2033] hover:border-violet-500/40 text-left"
                   >
-                    + {tpl.name}
+                    <div className="text-xs font-medium truncate">+ {tpl.name}</div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {tpl.verificationStatus === 'unverified'
+                        ? 'UNVERIFIED · Add chapters manually'
+                        : `${tpl.chapters.length} chapters · ${tpl.category}`}
+                    </div>
                   </button>
                 ))}
               </div>

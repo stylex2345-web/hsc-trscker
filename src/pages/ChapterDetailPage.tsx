@@ -266,10 +266,19 @@ export const ChapterDetailPage: React.FC = () => {
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {subject?.shortName} · Chapter {chapter.chapterNumber} · Time spent:{' '}
               {formatMinutesToHours(chapter.timeSpentMinutes)}
+              {typeof chapter.estimatedMinutes === 'number'
+                ? ` · Est. ${formatMinutesToHours(chapter.estimatedMinutes)}`
+                : ''}
+              {chapter.isShortSyllabus ? ' · Short Syllabus' : ''}
             </p>
             <h1 className="mt-1 font-display text-2xl font-bold text-slate-900 dark:text-white">
               {chapter.title}
             </h1>
+            {chapter.banglaTitle && (
+              <p className="mt-0.5 text-sm text-slate-600 dark:text-slate-300">
+                {chapter.banglaTitle}
+              </p>
+            )}
           </div>
           <div className="flex items-center gap-4">
             <div className="text-right">
@@ -452,6 +461,23 @@ export const ChapterDetailPage: React.FC = () => {
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {chapter.topics.filter((t) => t.completed).length}/{chapter.topics.length} topics completed
           </p>
+
+          {(chapter.objectives?.length || chapter.concepts?.length) ? (
+            <div className="mt-3 p-3 rounded-xl border border-slate-200 dark:border-white/8 bg-slate-50 dark:bg-[#1B2033] space-y-1.5 text-xs">
+              {chapter.objectives && chapter.objectives.length > 0 && (
+                <div className="text-slate-700 dark:text-slate-300">
+                  <span className="font-semibold text-slate-900 dark:text-white">Learning Goal: </span>
+                  {chapter.objectives.join(' · ')}
+                </div>
+              )}
+              {chapter.concepts && chapter.concepts.length > 0 && (
+                <div className="text-slate-600 dark:text-slate-400">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">Key Concepts: </span>
+                  {chapter.concepts.join(' · ')}
+                </div>
+              )}
+            </div>
+          ) : null}
 
           <div className="mt-4 space-y-3 max-h-96 overflow-y-auto pr-1">
             {chapter.topics.map((tp) => (

@@ -19,9 +19,13 @@ import {
   getSubjectCompletion,
 } from '../services/analyticsService';
 import { formatLocalDate } from '../db/database';
-import { HSC_SUBJECT_CATALOG, createChapterFromTemplate } from '../data/syllabusData';
+import {
+  HSC_SUBJECT_CATALOG,
+  createChapterFromSyllabusEntry,
+  createChapterFromTemplate,
+} from '../data/syllabusData';
 import { SubjectIcon } from '../components/SubjectIcon';
-import { Chapter, ChapterStatus, DifficultyLevel } from '../types';
+import { Chapter, ChapterStatus, DifficultyLevel, SyllabusVersion } from '../types';
 
 export const SubjectDetailPage: React.FC = () => {
   const { subjectId } = useParams<{ subjectId: string }>();
@@ -31,7 +35,7 @@ export const SubjectDetailPage: React.FC = () => {
     chapters,
     exams,
     revisions,
-    addOrUpdateSubject,
+    syncSubjectWithSyllabusCatalog,
     addOrUpdateChapter,
     saveManyChapters,
     removeChapter,
@@ -101,8 +105,10 @@ export const SubjectDetailPage: React.FC = () => {
 
     return subjectChapters
       .filter((ch) => {
+        const q = search.toLowerCase();
         const matchesSearch =
-          ch.title.toLowerCase().includes(search.toLowerCase()) ||
+          ch.title.toLowerCase().includes(q) ||
+          (ch.banglaTitle?.toLowerCase().includes(q) ?? false) ||
           String(ch.chapterNumber).includes(search);
         const matchesStatus = statusFilter === 'All' || ch.status === statusFilter;
         const matchesDiff = difficultyFilter === 'All' || ch.difficulty === difficultyFilter;
@@ -137,8 +143,10 @@ export const SubjectDetailPage: React.FC = () => {
     const nextNum = subjectChapters.length
       ? Math.max(...subjectChapters.map((c) => c.chapterNumber)) + 1
       : 1;
-    const ch = createChapterFromTemplate(subject.id, nextNum, newTitle.trim());
-    ch.difficulty = newDifficulty;
+    const ch = createChapterFromTemplate(subject.id, nextNum, newTitle.trim(), [], {
+      uniqueSuffix: Date.now().toString(36),
+      difficulty: newDifficulty,
+    });
     await addOrUpdateChapter(ch);
     setNewTitle('');
     setAddOpen(false);
@@ -170,21 +178,17 @@ export const SubjectDetailPage: React.FC = () => {
     }
     const tpl = HSC_SUBJECT_CATALOG.find((s) => s.code === subject.code);
     if (tpl) {
-      const fresh = tpl.chapters.map((c) => createChapterFromTemplate(subject.id, c.number, c.title, c.topics));
-      await saveManyChapters(fresh);
+      const fresh = tpl.chapters.map((c) => createChapterFromSyllabusEntry(subject.id, c));
+      if (fresh.length > 0) {
+        await saveManyChapters(fresh);
+      }
     }
     setConfirmReset(false);
-    pushToast({ title: 'Syllabus Reset', description: `${subject.name} restored to default sample.`, tone: 'info' });
+    pushToast({ title: 'Syllabus Restored', description: `${subject.name} restored to default NCTB syllabus.`, tone: 'info' });
   };
 
-  const toggleSyllabusVersion = async () => {
-    const nextVersion = subject.syllabusVersion === 'editable-sample' ? 'custom' : 'editable-sample';
-    await addOrUpdateSubject({ ...subject, syllabusVersion: nextVersion });
-    pushToast({
-      title: 'Syllabus Mode Switched',
-      description: nextVersion === 'custom' ? 'Custom Syllabus Active' : 'Editable Sample Syllabus Active',
-      tone: 'info',
-    });
+  const handleSyllabusVersionChange = async (nextVersion: SyllabusVersion) => {
+    await syncSubjectWithSyllabusCatalog(subject.id, nextVersion);
   };
 
   return (
@@ -199,18 +203,24 @@ export const SubjectDetailPage: React.FC = () => {
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={toggleSyllabusVersion}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium hover:bg-slate-100 dark:hover:bg-white/5"
-          >
-            Mode: {subject.syllabusVersion === 'editable-sample' ? 'Full Sample' : 'Custom Syllabus'}
-          </button>
+          {!subject.isCustom && (
+            <select
+              aria-label="Syllabus version"
+              value={subject.syllabusVersion === 'editable-sample' ? 'nctb-full' : subject.syllabusVersion}
+              onChange={(e) => handleSyllabusVersionChange(e.target.value as SyllabusVersion)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141827] text-xs font-medium"
+            >
+              <option value="nctb-full">Version: NCTB Full</option>
+              <option value="nctb-short">Version: NCTB Short / Priority</option>
+              <option value="custom">Version: Custom</option>
+            </select>
+          )}
           <button
             onClick={() => setConfirmReset(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/10 text-xs font-medium hover:bg-slate-100 dark:hover:bg-white/5"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Syllabus</span>
+            <span>Restore Default</span>
           </button>
           <button
             onClick={() => setConfirmDeleteSubj(true)}
@@ -236,10 +246,29 @@ export const SubjectDetailPage: React.FC = () => {
               <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
                 {subject.name}
               </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {subject.code} · {subject.paper} · {subject.category}
+              {subject.banglaName && (
+                <p className="text-sm text-slate-600 dark:text-slate-300 mt-0.5">
+                  {subject.banglaName}
+                </p>
+              )}
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                {subject.code}
+                {subject.nctbCode ? ` (NCTB ${subject.nctbCode})` : ''} · {subject.paper} · {subject.category}
                 {subject.isOptional ? ' · Optional 4th Subject' : ''}
+                {subject.verificationStatus === 'verified' ? ' · Verified NCTB TOC' : ''}
+                {subject.verificationStatus === 'partial' ? ' · Edition Note Applies' : ''}
+                {subject.verificationStatus === 'unverified' ? ' · UNVERIFIED' : ''}
               </p>
+              {subject.editionNote && (
+                <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+                  {subject.editionNote}
+                </p>
+              )}
+              {subject.source && !subject.editionNote && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Source: {subject.source}
+                </p>
+              )}
             </div>
           </div>
 
@@ -372,6 +401,12 @@ export const SubjectDetailPage: React.FC = () => {
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{ch.difficulty}</span>
+                    {ch.topics.length > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{ch.topics.length} topics</span>
+                      </>
+                    )}
                     {ch.timeSpentMinutes > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -382,6 +417,11 @@ export const SubjectDetailPage: React.FC = () => {
                   <div className="mt-1 text-base font-medium text-slate-900 dark:text-white truncate">
                     {ch.title}
                   </div>
+                  {ch.banglaTitle && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {ch.banglaTitle}
+                    </div>
+                  )}
                 </button>
 
                 <div className="flex items-center gap-3 shrink-0">
@@ -519,16 +559,16 @@ export const SubjectDetailPage: React.FC = () => {
       {confirmReset && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141827] p-6">
-            <h3 className="font-display text-lg font-semibold">Reset Subject Syllabus?</h3>
+            <h3 className="font-display text-lg font-semibold">Restore Default NCTB Syllabus?</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
-              This restores the default sample chapters for {subject.name} and clears progress for this subject only.
+              This replaces the chapter list for {subject.name} with the default NCTB syllabus and clears progress for this subject only.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button onClick={() => setConfirmReset(false)} className="px-4 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-sm">
                 Cancel
               </button>
               <button onClick={handleResetSyllabus} className="px-4 py-2 rounded-xl bg-rose-600 text-white text-sm font-medium">
-                Reset Subject
+                Restore Default
               </button>
             </div>
           </div>

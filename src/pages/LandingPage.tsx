@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, Smartphone } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { TopCornerMenus } from '../components/TopCornerMenus';
 
 export const LandingPage: React.FC = () => {
   const { profile } = useApp();
@@ -43,10 +44,11 @@ export const LandingPage: React.FC = () => {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <TopCornerMenus variant="landing" />
             <button
               onClick={handlePrimaryCta}
-              className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0"
+              className="px-3.5 sm:px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0"
             >
               {profile?.onboardingCompleted ? 'Open Dashboard' : 'Get Started'}
             </button>
@@ -241,7 +243,7 @@ export const LandingPage: React.FC = () => {
               rel="noopener noreferrer"
               className="hover:text-slate-900 dark:hover:text-white transition-colors"
             >
-              Creator Profile
+              Creator Profile (Suggestions &amp; Bugs)
             </a>
             <Link to="/about" className="hover:text-slate-900 dark:hover:text-white transition-colors">
               About
